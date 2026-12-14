@@ -10,7 +10,9 @@ html.black-screen,html.black-screen body{background:#000!important;color-scheme:
 html.black-screen body{overflow:hidden}
 html.black-screen main{visibility:hidden;pointer-events:none}
 #blackScreen{position:fixed;inset:0;background:#000;z-index:2147483647;touch-action:manipulation;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent;outline:none;border:0;padding:0;margin:0;cursor:default}
+#blackScreen{display:grid;place-items:center}
 #blackScreen[hidden]{display:none}
+#blackTemperature{color:#555;font-size:clamp(44px,14vw,80px);font-weight:500;font-variant-numeric:tabular-nums;letter-spacing:-2px;line-height:1;white-space:nowrap;pointer-events:none}
 </style></head>
 <body><main><h1>Home Thermostat</h1><p class="muted">Xiaomi LYWSD03MMC · Bluetooth LE · v0.6</p>
 <section class="panel"><div class="status" role="status"><i id="dot" class="dot"></i><span id="status">Not connected</span></div><p id="device" class="muted">Choose your sensor to begin.</p><div class="temp" id="temperature">— <span>°C</span></div><div class="center muted" id="age">No readings yet</div><div class="grid"><div class="metric"><small>Humidity</small><strong id="humidity">— %</strong></div><div class="metric"><small>Battery voltage</small><strong id="battery">— V</strong></div></div><p><small>Raw HEX:</small> <code id="hex">—</code></p><p><small>Packets:</small> <strong id="count">0</strong></p><div class="buttons"><button class="primary" id="connect">Connect</button><button id="read" disabled>Read once</button><button id="disconnect" disabled>Disconnect</button></div><label><input type="checkbox" id="keep">Keep screen awake (if supported)</label><p id="wakeStatus" class="note"></p></section>
@@ -23,8 +25,8 @@ html.black-screen main{visibility:hidden;pointer-events:none}
 
 <div class="buttons"><button id="startAuto" class="primary" disabled>Start automation</button><button id="stopAuto" disabled>Stop automation</button></div>
 <div class="buttons"><button id="delayedOff">Test TurnOff after 10 s</button></div></section>
-<section class="panel"><h2>Power saving</h2><div class="buttons"><button id="enterBlack">Black screen</button></div><label><input type="checkbox" id="autoBlack" checked>Auto black screen after 10 s</label><p class="note">Tap the black screen to return.</p></section>
-<section class="panel"><div class="top"><h2>Event log</h2><button id="clear">Clear</button></div><pre id="log" aria-live="off"></pre></section></main><div id="blackScreen" role="button" tabindex="0" aria-label="Tap or press Enter to return" hidden></div>
+<section class="panel"><h2>Power saving</h2><div class="buttons"><button id="enterBlack">Black screen</button></div><label><input type="checkbox" id="autoBlack" checked>Auto black screen after 30 s</label><p class="note">Double tap the black screen to return.</p></section>
+<section class="panel"><div class="top"><h2>Event log</h2><button id="clear">Clear</button></div><pre id="log" aria-live="off"></pre></section></main><div id="blackScreen" role="button" tabindex="0" aria-label="Double tap or press Enter to return" hidden><span id="blackTemperature">— °C</span></div>
 <script>
 'use strict';
 const SERVICE='ebe0ccb0-7a0a-4b0c-8a1a-6ff2997da3a6';
@@ -32,22 +34,23 @@ const CHARACTERISTIC='ebe0ccc1-7a0a-4b0c-8a1a-6ff2997da3a6';
 const $=id=>document.getElementById(id);
 let device=null, characteristic=null, busy=false, last=null, packets=0, wakeLock=null, lines=[];
 let latestTemperature=null, auto=false, lastRequested=null, delayedTimer=null, launchSource=null;
-const MAX_AGE=90000, BLACK_DELAY=10000;
-let black=false, idleTimer=null, latestReading=null, latestHex='—';
+const MAX_AGE=90000, BLACK_DELAY=30000;
+let black=false, idleTimer=null, lastTap=null, latestReading=null, latestHex='—';
 let statusText='Not connected', statusKind='', deviceText='Choose your sensor to begin.', requestedText='None', wakeText='';
 let wakeGeneration=0;
 function cancelIdle(){if(idleTimer!==null){clearTimeout(idleTimer);idleTimer=null;}}
 function scheduleIdle(){cancelIdle();if(!black&&auto&&$('autoBlack').checked&&!document.hidden){idleTimer=setTimeout(()=>{idleTimer=null;if(auto&&!document.hidden)enterBlack();},BLACK_DELAY);}}
 function ensureAwake(){if(!$('keep').checked){$('keep').checked=true;screenAwake();}else if(!wakeLock||wakeLock.released){screenAwake();}}
-function enterBlack(){if(black)return;cancelIdle();ensureAwake();black=true;document.documentElement.classList.add('black-screen');$('blackScreen').hidden=false;$('blackScreen').focus({preventScroll:true});}
-function exitBlack(){if(!black)return;black=false;document.documentElement.classList.remove('black-screen');$('blackScreen').hidden=true;renderAll();$('enterBlack').focus({preventScroll:true});scheduleIdle();}
-function renderReading(){if(black)return;$('hex').textContent=latestHex;if(latestReading){const r=latestReading;$('temperature').innerHTML=r.temperature.toFixed(2)+' <span>°C</span>';$('humidity').textContent=r.humidity+' %';$('battery').textContent=r.battery.toFixed(3)+' V';}$('count').textContent=packets;}
+function enterBlack(){if(black)return;cancelIdle();lastTap=null;ensureAwake();black=true;document.documentElement.classList.add('black-screen');$('blackScreen').hidden=false;renderBlackTemperature();$('blackScreen').focus({preventScroll:true});}
+function exitBlack(){if(!black)return;black=false;lastTap=null;document.documentElement.classList.remove('black-screen');$('blackScreen').hidden=true;renderAll();$('enterBlack').focus({preventScroll:true});scheduleIdle();}
+function renderBlackTemperature(){if(!black)return;const value=fresh()&&latestReading?latestReading.temperature.toFixed(2)+' °C':'— °C';const el=$('blackTemperature');if(el.textContent!==value)el.textContent=value;}
+function renderReading(){if(black){renderBlackTemperature();return;}$('hex').textContent=latestHex;if(latestReading){const r=latestReading;$('temperature').innerHTML=r.temperature.toFixed(2)+' <span>°C</span>';$('humidity').textContent=r.humidity+' %';$('battery').textContent=r.battery.toFixed(3)+' V';}$('count').textContent=packets;}
 function renderAll(){if(black)return;renderReading();$('device').textContent=deviceText;$('requested').textContent=requestedText;$('wakeStatus').textContent=wakeText;state(statusText,statusKind);$('log').textContent=lines.join('\n');updateAge();controls();autoControls();}
 function setWakeText(message){wakeText=message;if(!black)$('wakeStatus').textContent=message;}
 function onActivity(){if(!black)scheduleIdle();}
 $('enterBlack').addEventListener('click',enterBlack);
 $('autoBlack').addEventListener('change',()=>{if(auto&&$('autoBlack').checked)ensureAwake();scheduleIdle();});
-$('blackScreen').addEventListener('click',exitBlack);
+$('blackScreen').addEventListener('pointerup',e=>{if(!e.isPrimary)return;const now=performance.now();if(lastTap!==null&&now-lastTap<=500){exitBlack();}else{lastTap=now;}});
 $('blackScreen').addEventListener('keydown',e=>{if(['Escape','Enter',' '].includes(e.key)){e.preventDefault();exitBlack();}});
 for(const event of ['pointerdown','keydown','input','scroll'])document.addEventListener(event,onActivity,{passive:true,capture:true});
 function thresholds(){const lo=$('low').valueAsNumber, hi=$('high').valueAsNumber;return Number.isFinite(lo)&&Number.isFinite(hi)&&lo>=-10&&hi<=40&&lo<hi?{lo,hi}:null;}
@@ -93,7 +96,7 @@ function controls(){if(black)return;const connected=!!device?.gatt?.connected;$(
 function decode(data){if(data.byteLength!==5)throw new Error('Expected 5 bytes, received '+data.byteLength);return {temperature:data.getInt16(0,true)/100,humidity:data.getUint8(2),battery:data.getUint16(3,true)/1000};}
 function handle(data,source){if(!data)return;const hex=Array.from(new Uint8Array(data.buffer,data.byteOffset,data.byteLength),b=>b.toString(16).padStart(2,'0').toUpperCase()).join(' ');latestHex=hex;if(!black)$('hex').textContent=hex;try{const r=decode(data);if(r.humidity>100||r.temperature< -40||r.temperature>85||r.battery<1.5||r.battery>3.6)throw new Error('Unexpected sensor values');last=Date.now();latestTemperature=r.temperature;latestReading=r;packets++;renderReading();updateAge();log(source+' · '+hex+' · '+r.temperature.toFixed(2)+' °C · '+r.humidity+'% · '+r.battery.toFixed(3)+' V');evaluate();}catch(e){log('Invalid packet: '+hex+' · '+e.message);}}
 function notification(e){handle(e.target.value,'Notify');}
-function updateAge(){if(black)return;if(last===null){$('age').textContent='No readings yet';$('age').className='center muted';return;}const s=Math.max(0,Math.floor((Date.now()-last)/1000));$('age').textContent='Last packet: '+s+'s ago'+(s>90?' · stale':'')+(!device?.gatt?.connected?' · disconnected':'');$('age').className='center '+(s>90||!device?.gatt?.connected?'stale':'muted');}
+function updateAge(){if(black){renderBlackTemperature();return;}if(last===null){$('age').textContent='No readings yet';$('age').className='center muted';return;}const s=Math.max(0,Math.floor((Date.now()-last)/1000));$('age').textContent='Last packet: '+s+'s ago'+(s>90?' · stale':'')+(!device?.gatt?.connected?' · disconnected':'');$('age').className='center '+(s>90||!device?.gatt?.connected?'stale':'muted');}
 function detach(){if(characteristic)characteristic.removeEventListener('characteristicvaluechanged',notification);characteristic=null;}
 function disconnected(){last=null;latestTemperature=null;stopAuto('Automation stopped: BLE disconnected');detach();state('Disconnected');log('BLE disconnected. Tap Connect to try again.');updateAge();controls();}
 async function connect(){if(busy)return;if(!navigator.bluetooth){state('Web Bluetooth unavailable','err');log('Open this HTTPS page in Bluefy.');return;}busy=true;controls();state('Choose a device…');try{if(device)device.removeEventListener('gattserverdisconnected',disconnected);device=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:[SERVICE]});device.addEventListener('gattserverdisconnected',disconnected);deviceText=device.name||'Unnamed BLE device';if(!black)$('device').textContent=deviceText;last=null;latestTemperature=null;state('Connecting…');log('Selected: '+(device.name||device.id||'Unknown'));const server=await device.gatt.connect();const service=await server.getPrimaryService(SERVICE);characteristic=await service.getCharacteristic(CHARACTERISTIC);log('Characteristic found · read='+characteristic.properties.read+' · notify='+characteristic.properties.notify+' · indicate='+characteristic.properties.indicate);characteristic.addEventListener('characteristicvaluechanged',notification);if(characteristic.properties.notify||characteristic.properties.indicate){try{await characteristic.startNotifications();log('Notifications enabled');}catch(e){log('Notification subscription failed: '+e.message);if(!characteristic.properties.read)throw e;}}else if(!characteristic.properties.read){throw new Error('Neither notifications nor read supported');}state('Connected','on');if(characteristic.properties.read){try{handle(await characteristic.readValue(),'Read');}catch(e){log('Initial read failed: '+e.message);}}}catch(e){detach();if(device?.gatt?.connected)device.gatt.disconnect();state('Connection failed','err');log((e.name||'Error')+': '+e.message);}finally{busy=false;controls();updateAge();}}
@@ -116,7 +119,7 @@ async function screenAwake(){
   else throw new Error('Not supported');
  }catch(e){if(generation!==wakeGeneration)return;$('keep').checked=false;setWakeText('Keep awake unavailable: '+e.message);log(wakeText);}
 }
-$('connect').addEventListener('click',connect);$('read').addEventListener('click',readOnce);$('disconnect').addEventListener('click',disconnect);$('clear').addEventListener('click',()=>{lines=[];if(!black)$('log').textContent='';});$('keep').addEventListener('change',screenAwake);document.addEventListener('visibilitychange',()=>{log('Page '+document.visibilityState);if(document.hidden){cancelIdle();}else{if($('keep').checked&&(!wakeLock||wakeLock.released))screenAwake();scheduleIdle();}});setInterval(()=>{updateAge();if(auto&&!fresh())stopAuto('Automation stopped: sensor data unavailable');else autoControls();},1000);
+$('connect').addEventListener('click',connect);$('read').addEventListener('click',readOnce);$('disconnect').addEventListener('click',disconnect);$('clear').addEventListener('click',()=>{lines=[];if(!black)$('log').textContent='';});$('keep').addEventListener('change',screenAwake);document.addEventListener('visibilitychange',()=>{log('Page '+document.visibilityState);if(document.hidden){cancelIdle();lastTap=null;}else{if($('keep').checked&&(!wakeLock||wakeLock.released))screenAwake();scheduleIdle();}});setInterval(()=>{updateAge();if(auto&&!fresh())stopAuto('Automation stopped: sensor data unavailable');else autoControls();},1000);
 $('startAuto').addEventListener('click',startAuto);$('stopAuto').addEventListener('click',()=>stopAuto('Automation stopped by user'));
 $('delayedOff').addEventListener('click',delayedOff);
 for(const id of ['low','high'])$(id).addEventListener('input',autoControls);
